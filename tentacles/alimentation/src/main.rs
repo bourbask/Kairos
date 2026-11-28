@@ -20,7 +20,13 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(Off::new(&var("ALIMENTATION_OFF_URL").unwrap_or_else(|| "https://world.openfoodfacts.org".into())));
     let tz = var("ALIMENTATION_TZ").and_then(|v| v.parse().ok()).unwrap_or(chrono_tz::Europe::Paris);
     // Les trois variables ou aucune : un agenda à moitié configuré est ignoré.
-    let caldav = match (var("ALIMENTATION_CALDAV_URL"), var("ALIMENTATION_CALDAV_USER"), var("ALIMENTATION_CALDAV_PASS")) {
+    // Absentes : le calendrier perso de l'agenda, mêmes identifiants.
+    let pick = |own: &str, shared: &str| var(own).or_else(|| var(shared));
+    let caldav = match (
+        pick("ALIMENTATION_CALDAV_URL", "CALENDAR_URL"),
+        pick("ALIMENTATION_CALDAV_USER", "CALENDAR_USERNAME"),
+        pick("ALIMENTATION_CALDAV_PASS", "CALENDAR_PASSWORD"),
+    ) {
         (Some(u), Some(user), Some(pass)) => Some(Arc::new(CalDav::new(&u, user, pass))),
         _ => None,
     };
