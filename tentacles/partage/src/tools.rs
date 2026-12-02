@@ -12,7 +12,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::store::{Renewal, Share, Store, Ts};
+use crate::store::{Impact, Renewal, Share, Store, Ts};
 
 type Out = Result<String, String>;
 
@@ -46,6 +46,15 @@ struct IdArgs {
     id: i64,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct RevokeArgs {
+    /// Identifiant du partage ou de l'invitation.
+    id: i64,
+    /// Confirme une révocation qui coupe aussi des invitations ; sans lui, seul l'impact est rendu.
+    #[serde(default)]
+    confirmer: bool,
+}
+
 fn rfc(t: Ts) -> String {
     DateTime::from_timestamp(t, 0).unwrap_or_default().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -67,6 +76,20 @@ pub fn clean_label(raw: &str) -> Result<String, String> {
     Ok(s)
 }
 
+/// Libellé facultatif : vide accepté, sinon mêmes règles que [clean_label].
+pub fn clean_optional_label(raw: &str) -> Result<String, String> {
+    if raw.chars().all(|c| c.is_whitespace() || c.is_control()) { Ok(String::new()) } else { clean_label(raw) }
+}
+
+/// Nom affiché d'un partage, une invitation pouvant être sans libellé.
+fn name(s: &Share) -> String {
+    if s.libelle.is_empty() { format!("invitation n° {}", s.id) } else { s.libelle.clone() }
+}
+
+fn impact_text(i: Impact) -> String {
+    format!("{} invitation(s) et {} appareil(s)", i.invitations, i.appareils)
+}
+
 /// `expire_le` : fin de la fenêtre d'ouverture ; `acces_jusqu_au` : fin de la dernière session.
 fn share_json(s: &Share, now: Ts, max_devices: i64) -> Value {
     json!({
@@ -79,6 +102,7 @@ fn share_json(s: &Share, now: Ts, max_devices: i64) -> Value {
         "appareils": s.appareils(now),
         "max_appareils": max_devices,
         "actif": s.actif(now),
+        "niveau": s.niveau,
     })
 }
 
@@ -113,20 +137,42 @@ impl ShareServer {
         }
     }
 
-    #[tool(description = "Lister les partages, les plus récents d'abord (application).")]
+    #[tool(description = "Lister les partages, les plus récents d'abord, chacun avec les invitations qui en descendent (application).")]
     fn app_partage_liste(&self) -> Out {
         let now = (self.now)();
-        let list = self.store.list().map_err(|e| e.to_string())?;
-        json_out(Value::Array(list.iter().filter(|s| s.visible(now)).map(|s| share_json(s, now, self.max_devices)).collect()))
+        let list: Vec<Share> = self.store.list().map_err(|e| e.to_string())?.into_iter().filter(|s| s.visible(now)).collect();
+        // Une invitation dont le parent n'est plus listé (purgé) remonte à la racine.
+        let listed = |id: Option<i64>| id.is_some_and(|p| list.iter().any(|s| s.id == p));
+        fn node(s: &Share, list: &[Share], now: Ts, max: i64) -> Value {
+            let mut v = share_json(s, now, max);
+            let kids: Vec<Value> = list.iter().filter(|c| c.parent_id == Some(s.id)).map(|c| node(c, list, now, max)).collect();
+            v["invitations"] = Value::Array(kids);
+            v
+        }
+        json_out(Value::Array(list.iter().filter(|s| !listed(s.parent_id)).map(|s| node(s, &list, now, self.max_devices)).collect()))
     }
 
-    #[tool(description = "Révoquer un partage et les sessions qui en sont issues (application).")]
-    fn app_partage_revoquer(&self, Parameters(a): Parameters<IdArgs>) -> Out {
+    #[tool(
+        description = "Révoquer un partage ou une invitation, ses sessions et les invitations qui en descendent. Si des invitations sont touchées, rend d'abord l'impact : rappeler avec confirmer = true (application)."
+    )]
+    fn app_partage_revoquer(&self, Parameters(a): Parameters<RevokeArgs>) -> Out {
+        let now = (self.now)();
         let s = self.store.get(a.id).map_err(|e| e.to_string())?.ok_or("Partage inconnu.")?;
-        if !self.store.revoke(a.id, (self.now)()).map_err(|e| e.to_string())? {
-            return json_out(json!({"message": format!("Déjà révoqué : {}.", s.libelle)}));
+        let Some(impact) = self.store.impact(a.id, now).map_err(|e| e.to_string())? else {
+            return json_out(json!({"message": format!("Déjà révoqué : {}.", name(&s))}));
+        };
+        if impact.invitations > 0 && !a.confirmer {
+            return json_out(json!({
+                "apercu": true,
+                "invitations": impact.invitations,
+                "appareils": impact.appareils,
+                "message": format!("Révoquer {} coupe {}. Confirmer pour révoquer.", name(&s), impact_text(impact)),
+            }));
         }
-        json_out(json!({"message": format!("Accès révoqué : {}.", s.libelle)}))
+        match self.store.revoke(a.id, now).map_err(|e| e.to_string())? {
+            Some(done) => json_out(json!({"message": format!("Accès révoqué : {} ({} coupés).", name(&s), impact_text(done))})),
+            None => json_out(json!({"message": format!("Déjà révoqué : {}.", name(&s))})),
+        }
     }
 }
 
@@ -202,7 +248,7 @@ mod tests {
             s.store.redeem(new, 1_001 + t, 3600, MAX_DEVICES).unwrap().unwrap();
         }
         assert_eq!(renew(&s).unwrap_err(), "Tous les appareils de ce partage sont déjà utilisés.");
-        s.app_partage_revoquer(Parameters(IdArgs { id: 1 })).unwrap();
+        s.app_partage_revoquer(Parameters(RevokeArgs { id: 1, confirmer: false })).unwrap();
         assert!(renew(&s).unwrap_err().contains("révoqué"));
         assert!(s.app_partage_renouveler(Parameters(IdArgs { id: 999 })).is_err());
     }
@@ -240,10 +286,50 @@ mod tests {
         assert_eq!((first["appareils"].as_i64(), first["max_appareils"].as_i64()), (Some(0), Some(5)));
         assert!(first["acces_jusqu_au"].is_null());
         let id = first["id"].as_i64().unwrap();
-        let m: Value = serde_json::from_str(&s.app_partage_revoquer(Parameters(IdArgs { id })).unwrap()).unwrap();
+        let m: Value = serde_json::from_str(&s.app_partage_revoquer(Parameters(RevokeArgs { id, confirmer: false })).unwrap()).unwrap();
         assert!(m["message"].as_str().unwrap().contains("révoqué"));
         let list: Value = serde_json::from_str(&s.app_partage_liste().unwrap()).unwrap();
         assert_eq!(list[0]["actif"], false);
-        assert!(s.app_partage_revoquer(Parameters(IdArgs { id: 999 })).is_err());
+        assert!(s.app_partage_revoquer(Parameters(RevokeArgs { id: 999, confirmer: false })).is_err());
+    }
+
+    #[test]
+    fn optional_label_rules() {
+        assert_eq!(clean_optional_label(" \t\n").unwrap(), "");
+        assert_eq!(clean_optional_label(" a\u{0}  b ").unwrap(), "a b");
+        assert!(clean_optional_label(&"x".repeat(LABEL_MAX + 1)).is_err());
+    }
+
+    #[test]
+    fn list_nests_invitations_and_revoke_previews_cascade() {
+        let s = server();
+        let tok = token(&create(&s, "a"));
+        let sess = s.store.redeem(&tok, 1_000, 3600, MAX_DEVICES).unwrap().unwrap();
+        let crate::store::Invite::Done(child, ctok, _) = s.store.invite(&sess, "", 1_000, 72 * 3600, 1).unwrap() else { panic!() };
+        s.store.redeem(&ctok, 1_000, 3600, MAX_DEVICES).unwrap().unwrap();
+        let list: Value = serde_json::from_str(&s.app_partage_liste().unwrap()).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(list[0]["invitations"][0]["id"], child);
+        assert_eq!(list[0]["invitations"][0]["niveau"], 1);
+        let revoke = |confirmer| -> Value {
+            serde_json::from_str(&s.app_partage_revoquer(Parameters(RevokeArgs { id: 1, confirmer })).unwrap()).unwrap()
+        };
+        let preview = revoke(false);
+        assert_eq!(
+            (preview["apercu"].as_bool(), preview["invitations"].as_i64(), preview["appareils"].as_i64()),
+            (Some(true), Some(1), Some(2))
+        );
+        assert!(s.store.verify(&sess, 1_001).unwrap(), "aperçu : rien de révoqué");
+        assert!(revoke(true)["message"].as_str().unwrap().contains("révoqué"));
+        assert!(!s.store.verify(&sess, 1_001).unwrap());
+        // Une invitation se révoque seule, sans confirmation.
+        let s = server();
+        let tok = token(&create(&s, "b"));
+        let sess = s.store.redeem(&tok, 1_000, 3600, MAX_DEVICES).unwrap().unwrap();
+        let crate::store::Invite::Done(child, ..) = s.store.invite(&sess, "", 1_000, 72 * 3600, 1).unwrap() else { panic!() };
+        let m: Value =
+            serde_json::from_str(&s.app_partage_revoquer(Parameters(RevokeArgs { id: child, confirmer: false })).unwrap()).unwrap();
+        assert!(m["message"].as_str().unwrap().contains("invitation n°"), "{m}");
+        assert!(s.store.get(child).unwrap().unwrap().revoque);
     }
 }
