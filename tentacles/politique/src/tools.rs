@@ -339,6 +339,7 @@ fn ligne_json(l: &Ligne) -> Value {
         "ref_what": lecteur_opt(&l.ref_what), "ref_in": lecteur_opt(&l.ref_in),
         "note": lecteur(&l.note),
         "cible_type": l.cible_type, "cible_ref": lecteur_opt(&l.cible_ref), "extrait": lecteur_opt(&l.extrait),
+        "email": lecteur_opt(&l.email),
     })
 }
 
@@ -606,7 +607,7 @@ impl PolitiqueServer {
         let brut = Brut {
             claim: a.claim, kind: a.kind, target: a.target, what: a.what, basis: a.basis, url: a.url,
             ref_who: a.ref_who, ref_when: a.ref_when, ref_what: a.ref_what, ref_in: a.ref_in, fix: a.fix, oath: a.oath,
-            cible_type: a.cible_type, cible_ref: a.cible_ref, extrait: a.extrait,
+            cible_type: a.cible_type, cible_ref: a.cible_ref, extrait: a.extrait, email: None,
         };
         let s = valider(brut, &self.donnees.etat()).map_err(|r| format!("{} : {}", r.champ, r.message))?;
         match store.deposer(&s, &a.idem, now, self.plafond_jour) {
@@ -729,7 +730,7 @@ mod tests {
             let sig = Signalement {
                 claim: "a1".into(), kind: "verdict".into(), target: None, what: "x".repeat(400), basis: "lien".into(),
                 source: Source::Lien(format!("https://example.com/{}", "u".repeat(270))), fix: "y".repeat(300),
-                cible_type: "affirmation".into(), cible_ref: None, extrait: None,
+                cible_type: "affirmation".into(), cible_ref: None, extrait: None, email: None,
             };
             s.store.as_ref().unwrap().deposer(&sig, &idem(i), 1_700_000_000, 1000).unwrap();
         }

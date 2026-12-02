@@ -11,17 +11,23 @@ pub struct Brut {
     pub kind: String,
     pub target: Option<String>,
     pub what: String,
+    /// Absents pour un message (droit de réponse, retour sur le site).
+    #[serde(default)]
     pub basis: String,
     pub url: Option<String>,
     pub ref_who: Option<String>,
     pub ref_when: Option<String>,
     pub ref_what: Option<String>,
     pub ref_in: Option<String>,
+    #[serde(default)]
     pub fix: String,
+    #[serde(default)]
     pub oath: bool,
     pub cible_type: Option<String>,
     pub cible_ref: Option<String>,
     pub extrait: Option<String>,
+    /// Facultatif, pour une réponse.
+    pub email: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -33,11 +39,12 @@ pub struct Signalement {
     pub basis: String,
     pub source: Source,
     pub fix: String,
-    /// `affirmation`, ou un type de la liste blanche [`TYPES_INFO`].
+    /// `affirmation`, `site`, ou un type de la liste blanche [`TYPES_INFO`].
     pub cible_type: String,
-    /// Absents pour une affirmation.
+    /// Absents pour une affirmation ou le site.
     pub cible_ref: Option<String>,
     pub extrait: Option<String>,
+    pub email: Option<String>,
 }
 
 /// Types d'information du site signalables hors affirmation.
@@ -47,11 +54,19 @@ pub const TYPES_INFO: &[&str] = &[
     "argent", "probite", "ville", "rhetorique", "dossier", "aide", "theme", "bareme",
 ];
 
+/// Retours sur le site lui-même (`cible_type` `site`).
+const KINDS_SITE: &[&str] = &["bug", "accessibilite", "idee"];
+
+/// Droit de réponse de la personne citée, sur une affirmation ou une information.
+const PERSONNE: &str = "personne";
+
 #[derive(Debug, PartialEq)]
 pub enum Source {
     Lien(String),
     Ref { who: String, when: String, what: String },
     Carte(String),
+    /// Message sans fondement.
+    Aucune,
 }
 
 #[derive(Debug, PartialEq)]
@@ -158,12 +173,46 @@ fn reference_valide(r: &str) -> bool {
         && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".:_-".contains(&b))
 }
 
+/// Partie locale, arobase, domaine à deux étiquettes au moins ; sans blanc, 254 caractères au plus.
+fn email_valide(e: &str) -> bool {
+    let Some((local, domaine)) = e.split_once('@') else { return false };
+    let correct = |s: &str| !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || c == '@');
+    e.chars().count() <= 254
+        && correct(local)
+        && domaine.split('.').count() >= 2
+        && domaine.split('.').all(correct)
+}
+
 pub fn valider(b: Brut, cartes: &impl Cartes) -> Result<Signalement, Refus> {
-    if !b.oath {
+    // Droit de réponse et retours sur le site : un message, sans fondement, correction ni engagement.
+    let message = b.kind == PERSONNE || b.cible_type.as_deref() == Some("site");
+    if !message && !b.oath {
         return Err(refus("oath", "Engagement requis."));
     }
+    let email = match b.email.as_deref().map(nettoyer).filter(|e| !e.is_empty()) {
+        Some(e) if !email_valide(&e) => return Err(refus("email", "Adresse e-mail invalide.")),
+        e => e,
+    };
     let (target, cible_type, cible_ref, extrait) = match b.cible_type.as_deref() {
         None | Some("affirmation") => (affirmation(&b, cartes)?, "affirmation".to_string(), None, None),
+        Some("site") => {
+            if !b.claim.is_empty() {
+                return Err(refus("claim", "Affirmation non permise."));
+            }
+            if !KINDS_SITE.contains(&b.kind.as_str()) {
+                return Err(refus("kind", "Type inconnu."));
+            }
+            if b.target.is_some() {
+                return Err(refus("target", "Cible non permise."));
+            }
+            if b.cible_ref.is_some() {
+                return Err(refus("cible_ref", "Référence non permise."));
+            }
+            if b.extrait.is_some() {
+                return Err(refus("extrait", "Extrait non permis."));
+            }
+            (None, "site".to_string(), None, None)
+        }
         Some(t) => {
             if !TYPES_INFO.contains(&t) {
                 return Err(refus("cible_type", "Type d'information inconnu."));
@@ -174,7 +223,7 @@ pub fn valider(b: Brut, cartes: &impl Cartes) -> Result<Signalement, Refus> {
             if !b.claim.is_empty() {
                 return Err(refus("claim", "Affirmation non permise."));
             }
-            if !matches!(b.kind.as_str(), "fait" | "source" | "formulation" | "autre") {
+            if !matches!(b.kind.as_str(), "fait" | "source" | "formulation" | "autre" | PERSONNE) {
                 return Err(refus("kind", "Type inconnu."));
             }
             if b.target.is_some() {
@@ -183,6 +232,26 @@ pub fn valider(b: Brut, cartes: &impl Cartes) -> Result<Signalement, Refus> {
             (None, t.to_string(), Some(r.to_string()), Some(extrait))
         }
     };
+    if message {
+        let erreur = [&b.url, &b.ref_who, &b.ref_when, &b.ref_what, &b.ref_in].iter().any(|o| o.is_some());
+        if erreur || !b.basis.is_empty() || !b.fix.is_empty() {
+            return Err(refus("basis", "Fondement ou correction non permis pour ce message."));
+        }
+        let what = borne(&b.what, 10, 400, "what", "Message de 10 à 400 caractères.")?;
+        return Ok(Signalement {
+            claim: b.claim,
+            kind: b.kind,
+            target,
+            what,
+            basis: String::new(),
+            source: Source::Aucune,
+            fix: String::new(),
+            cible_type,
+            cible_ref,
+            extrait,
+            email,
+        });
+    }
     let what = borne(&b.what, 30, 400, "what", "Description de 30 à 400 caractères.")?;
     let fix = borne(&b.fix, 10, 300, "fix", "Correction de 10 à 300 caractères.")?;
     let source = match b.basis.as_str() {
@@ -212,6 +281,7 @@ pub fn valider(b: Brut, cartes: &impl Cartes) -> Result<Signalement, Refus> {
         cible_type,
         cible_ref,
         extrait,
+        email,
     })
 }
 
@@ -222,7 +292,7 @@ fn affirmation(b: &Brut, cartes: &impl Cartes) -> Result<Option<String>, Refus> 
         return Err(refus("claim", "Affirmation inconnue."));
     };
     let kind = b.kind.as_str();
-    if !matches!(kind, "verdict" | "fait" | "source" | "formulation" | "classement") {
+    if !matches!(kind, "verdict" | "fait" | "source" | "formulation" | "classement" | PERSONNE) {
         return Err(refus("kind", "Type inconnu."));
     }
     let target = match (kind, b.target.as_deref()) {
@@ -269,6 +339,22 @@ mod tests {
             cible_type: None,
             cible_ref: None,
             extrait: None,
+            email: None,
+        }
+    }
+
+    /// Message sans fondement ni correction (retour sur le site), valide.
+    fn message() -> Brut {
+        Brut {
+            claim: String::new(),
+            kind: "bug".into(),
+            what: "m".repeat(10),
+            basis: String::new(),
+            url: None,
+            fix: String::new(),
+            oath: false,
+            cible_type: Some("site".into()),
+            ..brut()
         }
     }
 
@@ -545,5 +631,113 @@ mod tests {
         assert_eq!(champ(Brut { fix: "y".repeat(9), ..info() }), "fix");
         assert_eq!(champ(Brut { url: Some("http://example.com".into()), ..info() }), "url");
         assert_eq!(champ(Brut { basis: "autre".into(), ..info() }), "basis");
+    }
+
+    #[test]
+    fn site_messages_acceptes() {
+        for k in ["bug", "accessibilite", "idee"] {
+            let s = valider(Brut { kind: k.into(), ..message() }, &C).unwrap();
+            assert_eq!((s.cible_type.as_str(), s.cible_ref, s.extrait, s.target), ("site", None, None, None), "{k}");
+            assert_eq!((s.basis.as_str(), s.fix.as_str(), s.source), ("", "", Source::Aucune), "{k}");
+        }
+    }
+
+    #[test]
+    fn site_messages_json_sans_basis_fix_oath() {
+        let j = r#"{"cible_type":"site","kind":"idee","what":"Une idée utile","email":"a@example.com"}"#;
+        let s = valider(serde_json::from_str::<Brut>(j).unwrap(), &C).unwrap();
+        assert_eq!(s.email.as_deref(), Some("a@example.com"));
+    }
+
+    #[test]
+    fn site_kind_restreint() {
+        for k in ["verdict", "fait", "autre", "personne", ""] {
+            assert_eq!(champ(Brut { kind: k.into(), ..message() }), "kind", "{k}");
+        }
+    }
+
+    #[test]
+    fn site_sans_cible() {
+        assert_eq!(champ(Brut { claim: "a1".into(), ..message() }), "claim");
+        assert_eq!(champ(Brut { cible_ref: Some("x".into()), ..message() }), "cible_ref");
+        assert_eq!(champ(Brut { extrait: Some("Texte".into()), ..message() }), "extrait");
+        assert_eq!(champ(Brut { target: Some("f1".into()), ..message() }), "target");
+    }
+
+    #[test]
+    fn message_longueur() {
+        let attendu = Refus { champ: "what", message: "Message de 10 à 400 caractères." };
+        for w in ["m".repeat(9), "m".repeat(401), format!("{}{}", "m".repeat(9), "\u{200B}".repeat(5))] {
+            assert_eq!(valider(Brut { what: w.clone(), ..message() }, &C).unwrap_err(), attendu, "{w:?}");
+        }
+        assert!(valider(Brut { what: "m".repeat(400), ..message() }, &C).is_ok());
+        let s = valider(Brut { what: "  e\u{0301}\u{202E}rreur ici ".into(), ..message() }, &C).unwrap();
+        assert_eq!(s.what, "\u{e9}rreur ici");
+    }
+
+    #[test]
+    fn message_sans_champs_d_erreur() {
+        assert_eq!(champ(Brut { basis: "lien".into(), ..message() }), "basis");
+        assert_eq!(champ(Brut { url: Some("https://example.com".into()), ..message() }), "basis");
+        assert_eq!(champ(Brut { fix: "y".repeat(10), ..message() }), "basis");
+        assert_eq!(champ(Brut { ref_in: Some("Passage".into()), ..message() }), "basis");
+    }
+
+    #[test]
+    fn personne_sur_affirmation_et_information() {
+        let p = |b: Brut| Brut { kind: "personne".into(), what: "m".repeat(10), basis: String::new(), url: None, fix: String::new(), oath: false, ..b };
+        let s = valider(p(brut()), &C).unwrap();
+        assert_eq!((s.claim.as_str(), s.cible_type.as_str(), s.source), ("a1", "affirmation", Source::Aucune));
+        assert_eq!(champ(p(Brut { claim: "zz".into(), ..brut() })), "claim");
+        assert_eq!(champ(p(Brut { target: Some("f1".into()), ..brut() })), "target");
+        let s = valider(p(info()), &C).unwrap();
+        assert_eq!((s.cible_type.as_str(), s.cible_ref.as_deref()), ("promesse", Some("p-x-3")));
+        assert_eq!(champ(p(Brut { extrait: None, ..info() })), "extrait");
+        assert_eq!(champ(Brut { what: "m".repeat(9), ..p(brut()) }), "what");
+    }
+
+    #[test]
+    fn site_kinds_hors_site_refuses() {
+        for k in ["bug", "accessibilite", "idee"] {
+            assert_eq!(champ(Brut { kind: k.into(), ..brut() }), "kind", "{k}");
+            assert_eq!(champ(Brut { kind: k.into(), ..info() }), "kind", "{k}");
+        }
+    }
+
+    #[test]
+    fn erreur_exige_toujours_basis_fix_oath() {
+        let j = r#"{"claim":"a1","kind":"verdict","what":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","url":"https://example.com/a"}"#;
+        assert!(valider(serde_json::from_str::<Brut>(j).unwrap(), &C).is_err());
+        assert_eq!(champ(Brut { oath: false, ..info() }), "oath");
+        assert_eq!(champ(Brut { fix: String::new(), ..brut() }), "fix");
+        assert_eq!(champ(Brut { basis: String::new(), ..brut() }), "basis");
+    }
+
+    #[test]
+    fn email_facultatif_nettoye() {
+        assert_eq!(valider(brut(), &C).unwrap().email, None);
+        assert_eq!(valider(Brut { email: Some("  ".into()), ..brut() }, &C).unwrap().email, None);
+        let s = valider(Brut { email: Some(" a.b+c@\u{200B}example.com\u{0007} ".into()), ..message() }, &C).unwrap();
+        assert_eq!(s.email.as_deref(), Some("a.b+c@example.com"));
+        assert!(valider(Brut { email: Some("x@example.com".into()), ..info() }, &C).is_ok());
+    }
+
+    #[test]
+    fn email_invalide_refuse() {
+        let attendu = Refus { champ: "email", message: "Adresse e-mail invalide." };
+        let long = format!("{}@example.com", "a".repeat(243));
+        for e in ["a", "a@b", "@example.com", "a@@example.com", "a b@example.com", "a@example..com", "a@.example.com", "a@example.com.", long.as_str()] {
+            let r = valider(Brut { email: Some(e.into()), ..message() }, &C).unwrap_err();
+            assert_eq!(r, attendu, "{e:?}");
+        }
+        let max = format!("{}@example.com", "a".repeat(242));
+        assert_eq!(max.chars().count(), 254);
+        assert!(valider(Brut { email: Some(max), ..message() }, &C).is_ok());
+    }
+
+    #[test]
+    fn champ_inconnu_toujours_refuse_avec_email() {
+        let j = r#"{"cible_type":"site","kind":"bug","what":"mmmmmmmmmm","email":"a@example.com","nom":"x"}"#;
+        assert!(serde_json::from_str::<Brut>(j).is_err());
     }
 }

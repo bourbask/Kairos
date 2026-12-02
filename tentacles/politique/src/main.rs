@@ -17,6 +17,14 @@ fn maintenant() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Durée en jours, entier positif ; `defaut` si la variable est absente.
+fn jours_env(nom: &str, defaut: u32) -> anyhow::Result<u32> {
+    match var(nom) {
+        None => Ok(defaut),
+        Some(v) => v.parse::<u32>().ok().filter(|n| *n > 0).with_context(|| format!("{nom} : entier positif attendu")),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
@@ -41,6 +49,20 @@ async fn main() -> anyhow::Result<()> {
             Some(v) => v.parse::<u32>().ok().filter(|n| *n > 0).context("POLITIQUE_SIGNALEMENTS_PLAFOND_JOUR : entier positif attendu")?,
         };
         plafond = plafond_jour;
+        let jours = jours_env("POLITIQUE_SIGNALEMENTS_CONSERVATION_JOURS", 365)?;
+        let jours_email = jours_env("POLITIQUE_SIGNALEMENTS_EMAIL_JOURS", 90)?.min(jours);
+        let purge = store.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(std::time::Duration::from_secs(3600));
+            loop {
+                t.tick().await;
+                match purge.purger(maintenant(), jours, jours_email) {
+                    Ok(n) if n > 0 => tracing::info!(n, "signalements purgés"),
+                    Ok(_) => {}
+                    Err(_) => tracing::error!("signalements : purge en échec"),
+                }
+            }
+        });
         let etat = public::PublicState { store: store.clone(), limiteur: limiteur.clone(), donnees: donnees.clone(), plafond_jour, now: maintenant, comptes: Default::default() };
         ecouteur = Some((tokio::net::TcpListener::bind(bind).await?, public::router(etat)));
         signalements = Some((store, limiteur));
