@@ -206,7 +206,7 @@ Le serveur web du site :
 - l'identifiant de l'affirmation ;
 - les champs du formulaire, une fois normalisés ;
 - l'heure d'arrivée, en UTC ;
-- l'état : `nouveau`, `en_cours`, `corrige`, `rejete` ou `doublon` ;
+- l'état : `nouveau`, `en_cours`, `a_confirmer` (question à l'auteur dans la note), `corrige`, `rejete` ou `doublon` ;
 - une note de relecture.
 
 **Ce qui n'est jamais enregistré, ni dans la base ni dans les journaux :**
