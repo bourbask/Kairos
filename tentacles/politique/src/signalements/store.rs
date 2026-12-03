@@ -18,6 +18,8 @@ pub enum Etat {
     Corrige,
     Rejete,
     Doublon,
+    /// En attente d'une réponse de l'auteur ; la note porte la question.
+    AConfirmer,
 }
 
 impl Etat {
@@ -28,11 +30,12 @@ impl Etat {
             Etat::Corrige => "corrige",
             Etat::Rejete => "rejete",
             Etat::Doublon => "doublon",
+            Etat::AConfirmer => "a_confirmer",
         }
     }
 
     pub fn depuis(s: &str) -> Option<Etat> {
-        [Etat::Nouveau, Etat::EnCours, Etat::Corrige, Etat::Rejete, Etat::Doublon]
+        [Etat::Nouveau, Etat::EnCours, Etat::Corrige, Etat::Rejete, Etat::Doublon, Etat::AConfirmer]
             .into_iter()
             .find(|e| e.texte() == s)
     }
@@ -273,12 +276,21 @@ impl Store {
     /// Faux si le signalement n'existe pas. Un signalement clos perd son e-mail.
     pub fn etat(&self, id: i64, etat: Etat, note: &str) -> bool {
         let c = self.conn();
-        let clos = !matches!(etat, Etat::Nouveau | Etat::EnCours);
+        let clos = !matches!(etat, Etat::Nouveau | Etat::EnCours | Etat::AConfirmer);
         c.execute(
             "UPDATE signalements SET etat=?1, note=?2, email=CASE WHEN ?4 THEN NULL ELSE email END WHERE id=?3",
             params![etat.texte(), note, id, clos],
         )
         .is_ok_and(|n| n == 1)
+    }
+
+    /// Nombre de signalements par état.
+    pub fn comptes(&self) -> Vec<(String, i64)> {
+        let c = self.conn();
+        let Ok(mut st) = c.prepare("SELECT etat, COUNT(*) FROM signalements GROUP BY etat") else { return vec![] };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
     }
 
     /// Efface les signalements reçus depuis `jours` jours au moins, et l'e-mail de ceux reçus
@@ -405,6 +417,21 @@ mod tests {
     }
 
     #[test]
+    fn etat_a_confirmer_et_comptes() {
+        assert_eq!(Etat::depuis("a_confirmer"), Some(Etat::AConfirmer));
+        let b = base();
+        assert!(b.comptes().is_empty());
+        for k in ["a", "b", "c"] {
+            b.deposer(&sig(), k, J, 10).unwrap();
+        }
+        b.etat(1, Etat::AConfirmer, "q");
+        b.etat(2, Etat::Rejete, "");
+        let mut c = b.comptes();
+        c.sort();
+        assert_eq!(c, [("a_confirmer".into(), 1), ("nouveau".into(), 1), ("rejete".into(), 1)]);
+    }
+
+    #[test]
     fn lister_borne() {
         let b = base();
         for i in 0..5 {
@@ -467,6 +494,9 @@ mod tests {
         let s = Signalement { email: Some("a@example.com".into()), ..sig() };
         b.deposer(&s, "k3", J, 10).unwrap();
         assert_eq!(b.lire(3).unwrap().email.as_deref(), Some("a@example.com"));
+        // Le nouvel état s'écrit sur une base existante, sans migration.
+        assert!(b.etat(1, Etat::AConfirmer, "question"));
+        assert_eq!(b.lire(1).unwrap().etat, "a_confirmer");
         drop(b);
         // Réouverture : migration idempotente.
         assert!(Store::open(&p).is_ok());
@@ -503,6 +533,8 @@ mod tests {
         b.deposer(&avec_email(), "k", J, 10).unwrap();
         assert!(b.etat(1, Etat::EnCours, ""));
         assert!(b.lire(1).unwrap().email.is_some());
+        assert!(b.etat(1, Etat::AConfirmer, "question"));
+        assert!(b.lire(1).unwrap().email.is_some(), "l'attente de l'auteur ne clôt pas");
         for e in [Etat::Corrige, Etat::Rejete, Etat::Doublon] {
             b.deposer(&avec_email(), e.texte(), J, 10).unwrap();
             let id = b.lister(Filtre::default(), 1)[0].id;
