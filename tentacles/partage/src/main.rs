@@ -32,6 +32,11 @@ async fn main() -> anyhow::Result<()> {
     let link_ttl = positive("PARTAGE_LIEN_HEURES", 72)? * 3600;
     let session_ttl = positive("PARTAGE_SESSION_HEURES", 30 * 24)? * 3600;
     let max_devices = positive("PARTAGE_APPAREILS_MAX", MAX_DEVICES)?;
+    // 0 : personne n'invite ; 1 : les liens créés ici invitent, leurs invités non.
+    let levels = match var("PARTAGE_NIVEAUX") {
+        None => 1,
+        Some(v) => v.parse::<i64>().ok().filter(|n| *n >= 0).context("PARTAGE_NIVEAUX : entier positif ou nul attendu")?,
+    };
     // Une session plus courte que la fenêtre d'un lien laisserait ce lien ouvrir des appareils sans fin, à mesure
     // que les sessions expirent : le plafond ne compte que les sessions en cours.
     anyhow::ensure!(session_ttl >= link_ttl, "PARTAGE_SESSION_HEURES doit être au moins égal à PARTAGE_LIEN_HEURES");
@@ -45,8 +50,10 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         ["revoquer", id] => {
-            let done = store.revoke(id.parse().context("identifiant numérique attendu")?, now())?;
-            println!("{}", if done { "révoqué" } else { "inconnu ou déjà révoqué" });
+            match store.revoke(id.parse().context("identifiant numérique attendu")?, now())? {
+                Some(i) => println!("révoqué, avec {} invitation(s) et {} appareil(s)", i.invitations, i.appareils),
+                None => println!("inconnu ou déjà révoqué"),
+            }
             return Ok(());
         }
         [] => {}
@@ -66,7 +73,15 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let state = public::PublicState { store: store.clone(), session_ttl, max_devices, now };
+    let state = public::PublicState {
+        store: store.clone(),
+        session_ttl,
+        max_devices,
+        site: site.trim_end_matches('/').to_string(),
+        link_ttl,
+        levels,
+        now,
+    };
     let listener = tokio::net::TcpListener::bind(public_bind).await?;
     let public = async move { axum::serve(listener, public::router(state)).await.map_err(anyhow::Error::from) };
     let mcp = tentacle_common::serve(env, move || ShareServer::new(store.clone(), &site, link_ttl, max_devices, now));
