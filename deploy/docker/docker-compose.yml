@@ -270,6 +270,7 @@ services:
     restart: unless-stopped
     mem_limit: 64m
     pids_limit: 64
+    init: true                    # PID 1 relaie l'arrêt : sortie propre, relance après redémarrage de l'hôte
     entrypoint: ["/app/tete"]
     command: []
     depends_on: {}              # la tête se dégrade sans moteur : pas d'attente d'Ollama
