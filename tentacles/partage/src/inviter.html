@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Inviter</title>
+<style>
+  :root { color-scheme: light dark; --fond: #fbfaf7; --texte: #1d1c1a; --doux: #5d5a54; --trait: #dcd8cf; --accent: #2f5d50; --danger: #9b2c2c; }
+  @media (prefers-color-scheme: dark) { :root { --fond: #171716; --texte: #ecebe7; --doux: #a9a59c; --trait: #3a3935; --accent: #8cc4b3; --danger: #f0a3a3; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fond); color: var(--texte); font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 36rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+  h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.1rem; margin: 2.5rem 0 .75rem; }
+  p { margin: .5rem 0; }
+  .doux { color: var(--doux); }
+  form, .nouveau { display: grid; gap: .5rem; margin-top: 1.5rem; }
+  label { font-weight: 600; }
+  input { font: inherit; padding: .6rem .7rem; border: 1px solid var(--trait); border-radius: .4rem; background: transparent; color: inherit; width: 100%; }
+  button { font: inherit; padding: .55rem 1rem; border-radius: .4rem; border: 1px solid var(--accent); background: var(--accent); color: var(--fond); cursor: pointer; justify-self: start; }
+  button.second { background: transparent; color: var(--accent); }
+  button.danger { border-color: var(--danger); background: transparent; color: var(--danger); }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .nouveau { padding: 1rem; border: 1px solid var(--accent); border-radius: .5rem; }
+  .ligne { display: flex; gap: .5rem; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: .8rem 0; border-top: 1px solid var(--trait); display: grid; gap: .4rem; }
+  .tete { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+  .confirmer { display: grid; gap: .5rem; padding: .75rem; border: 1px solid var(--danger); border-radius: .4rem; }
+  .confirmer .ligne button { justify-self: auto; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Inviter</h1>
+  <p class="doux">Chaque invitation ouvre l'accès sur quelques appareils. Elle doit être ouverte dans les 72 heures.</p>
+  <p id="quota"></p>
+  <form id="creer">
+    <label for="libelle">Libellé (facultatif)</label>
+    <input id="libelle" maxlength="40" autocomplete="off" placeholder="Pour vous y retrouver">
+    <button type="submit">Créer une invitation</button>
+  </form>
+  <section class="nouveau" id="nouveau" hidden>
+    <p><strong>Lien à transmettre.</strong> Il ne sera plus affiché ensuite.</p>
+    <div class="ligne"><input id="lien" readonly aria-label="Lien d'invitation"><button type="button" id="copier">Copier</button></div>
+  </section>
+  <p id="etat" role="status" aria-live="polite"></p>
+  <h2>Mes invitations</h2>
+  <ul id="liste"></ul>
+</main>
+<script src="/inviter/app.js"></script>
+</body>
+</html>
