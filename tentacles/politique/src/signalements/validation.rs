@@ -52,6 +52,7 @@ pub const TYPES_INFO: &[&str] = &[
     "declaration", "promesse", "evaluateur", "scrutin", "manche", "vote", "coherence", "bilan",
     "budget", "ecart", "niveau-de-vie", "revirement", "parti", "camp", "comparaison", "media",
     "argent", "probite", "ville", "rhetorique", "dossier", "aide", "theme", "bareme",
+    "elu",
 ];
 
 /// Retours sur le site lui-même (`cible_type` `site`).
@@ -576,6 +577,20 @@ mod tests {
         let j = r#"{"cible_type":"ville","cible_ref":"75056","extrait":"Paris ville","kind":"autre","what":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","basis":"carte","ref_in":"Passage","fix":"yyyyyyyyyy","oath":true}"#;
         let b: Brut = serde_json::from_str(j).unwrap();
         assert!(valider(b, &C).is_ok());
+    }
+
+    #[test]
+    fn elu_accepte_slug_et_section() {
+        for r in ["exemple-nom", "exemple-nom:parcours", "exemple-nom-2:identite"] {
+            let s = valider(Brut { cible_type: Some("elu".into()), cible_ref: Some(r.into()), ..info() }, &C).unwrap();
+            assert_eq!((s.cible_type.as_str(), s.cible_ref.as_deref()), ("elu", Some(r)));
+        }
+        let attendu = Refus { champ: "cible_ref", message: "Référence de l'information invalide." };
+        let long = format!("{}:parcours", "a".repeat(120));
+        for r in ["Exemple-Nom", "exemple nom", "../exemple", "exemple/nom", "-exemple", "exemple<b>", long.as_str()] {
+            let b = Brut { cible_type: Some("elu".into()), cible_ref: Some(r.into()), ..info() };
+            assert_eq!(valider(b, &C).unwrap_err(), attendu, "{r}");
+        }
     }
 
     #[test]
